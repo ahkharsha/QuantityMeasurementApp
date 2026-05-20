@@ -1,0 +1,121 @@
+pipeline {
+    agent any
+    
+    environment {
+        AWS_ACCOUNT_ID = '054014031154'
+        AWS_REGION = 'ap-south-2'
+        ECR_REGISTRY = "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+        
+        FRONTEND_REPO_URL = 'https://github.com/ahkharsha/QuantityMeasurementApp-React.git'
+        BACKEND_REPO_URL = 'https://github.com/ahkharsha/QuantityMeasurementApp-Springboot.git'
+        
+        FRONTEND_EC2_IP = '16.112.31.13'
+        BACKEND_EC2_IP = '10.0.128.66'
+    }
+    
+    stages {
+        stage('Clean Workspace') {
+            steps {
+                cleanWs()
+            }
+        }
+        stage('Checkout Source Code') {
+            steps {
+                dir('frontend') {
+                    git branch: 'cloud-deployment', url: "${FRONTEND_REPO_URL}"
+                }
+                dir('backend') {
+                    git branch: 'cloud-deployment', url: "${BACKEND_REPO_URL}"
+                }
+            }
+        }
+        stage('Build Docker Images') {
+            steps {
+                sh 'docker build -t qma-frontend:latest ./frontend'
+                sh 'docker build -t qma-backend:latest ./backend'
+            }
+        }
+        stage('Push to AWS ECR') {
+            steps {
+                sh '''#!/bin/bash
+                set +x  
+                echo "Logging into AWS ECR..."
+                aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${ECR_REGISTRY} > /dev/null 2>&1
+                
+                echo "Pushing frontend image..."
+                docker tag qma-frontend:latest ${ECR_REGISTRY}/qma-frontend:latest
+                docker push ${ECR_REGISTRY}/qma-frontend:latest > /dev/null
+                
+                echo "Pushing backend image..."
+                docker tag qma-backend:latest ${ECR_REGISTRY}/qma-backend:latest
+                docker push ${ECR_REGISTRY}/qma-backend:latest > /dev/null
+                '''
+            }
+        }
+        stage('Deploy to Frontend EC2 (Public Subnet)') {
+            steps {
+                script {
+                    env.ECR_TOKEN = sh(script: 'aws ecr get-login-password --region ${AWS_REGION}', returnStdout: true).trim()
+                }
+                sh """#!/bin/bash
+                set +x  
+                echo "Deploying to Frontend EC2..."
+                ssh -o StrictHostKeyChecking=no ubuntu@${FRONTEND_EC2_IP} "
+                    echo ${ECR_TOKEN} | sudo docker login --username AWS --password-stdin ${ECR_REGISTRY} > /dev/null 2>&1 &&
+                    cat << 'EOF' > docker-compose.yml
+version: '3.8'
+services:
+  qma-frontend:
+    image: ${ECR_REGISTRY}/qma-frontend:latest
+    container_name: qma-frontend
+    restart: always
+    ports:
+      - \\"3000:3000\\"
+EOF
+                    sudo docker compose pull &&
+                    sudo docker compose up -d
+                "
+                """
+            }
+        }
+        stage('Deploy to Backend EC2 (Private Subnet)') {
+            steps {
+                sh """#!/bin/bash
+                set +x  
+                echo "Deploying to Backend EC2..."
+                ssh -o StrictHostKeyChecking=no ubuntu@${BACKEND_EC2_IP} "
+                    echo ${ECR_TOKEN} | sudo docker login --username AWS --password-stdin ${ECR_REGISTRY} > /dev/null 2>&1 &&
+                    cat << 'EOF' > docker-compose.yml
+version: '3.8'
+services:
+  mysql-db:
+    image: mysql:8.0
+    container_name: mysql-db
+    restart: always
+    environment:
+      MYSQL_DATABASE: quantity_db
+      MYSQL_USER: springuser
+      MYSQL_PASSWORD: admin
+      MYSQL_ROOT_PASSWORD: root
+    command: --skip-name-resolve
+  qma-backend:
+    image: ${ECR_REGISTRY}/qma-backend:latest
+    container_name: qma-backend
+    restart: always
+    ports:
+      - \\"8080:8080\\"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql-db:3306/quantity_db
+      SPRING_DATASOURCE_USERNAME: springuser
+      SPRING_DATASOURCE_PASSWORD: admin
+    depends_on:
+      - mysql-db
+EOF
+                    sudo docker compose pull &&
+                    sudo docker compose up -d
+                "
+                """
+            }
+        }
+    }
+}

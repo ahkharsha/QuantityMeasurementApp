@@ -1,0 +1,76 @@
+pipeline {
+    agent any
+    
+    environment {
+        AWS_ACCOUNT_ID = '054014031154'
+        AWS_REGION = 'ap-south-2'
+        ECR_REGISTRY = "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+        
+        FRONTEND_REPO_URL = 'https://github.com/ahkharsha/QuantityMeasurementApp-React.git'
+        BACKEND_REPO_URL = 'https://github.com/ahkharsha/QuantityMeasurementApp-Springboot.git'
+        INFRA_REPO_URL = 'https://github.com/ahkharsha/QuantityMeasurementApp-Infrastructure.git'
+    }
+    
+    stages {
+        stage('Clean Workspace') {
+            steps {
+                cleanWs()
+            }
+        }
+        
+        stage('Checkout Code') {
+            steps {
+                dir('frontend') {
+                    git branch: 'cloud-deployment', url: "${FRONTEND_REPO_URL}"
+                }
+                dir('backend') {
+                    git branch: 'cloud-deployment', url: "${BACKEND_REPO_URL}"
+                }
+                dir('infrastructure') {
+                    git branch: 'main', url: "${INFRA_REPO_URL}"
+                }
+            }
+        }
+        
+        stage('Build New Docker Images') {
+            steps {
+                sh 'docker build -t qma-frontend:latest ./frontend'
+                sh 'docker build -t qma-backend:latest ./backend'
+            }
+        }
+        
+        stage('Push to AWS ECR Vault') {
+            steps {
+                sh '''#!/bin/bash
+                set +x
+                echo "Logging into AWS ECR..."
+                aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${ECR_REGISTRY} > /dev/null 2>&1
+                
+                echo "Pushing frontend..."
+                docker tag qma-frontend:latest ${ECR_REGISTRY}/qma-frontend:latest
+                docker push ${ECR_REGISTRY}/qma-frontend:latest > /dev/null
+                
+                echo "Pushing backend..."
+                docker tag qma-backend:latest ${ECR_REGISTRY}/qma-backend:latest
+                docker push ${ECR_REGISTRY}/qma-backend:latest > /dev/null
+                '''
+            }
+        }
+        
+        stage('Deploy to Kubernetes (Amazon EKS)') {
+            steps {
+                sh '''#!/bin/bash
+                echo "Authenticating Kubernetes..."
+                aws eks update-kubeconfig --region ${AWS_REGION} --name qma-eks
+                
+                echo "Applying Kubernetes Blueprints from GitOps Repo..."
+                kubectl apply -f ./infrastructure/k8s/
+                
+                echo "Forcing Kubernetes to pull the brand new images..."
+                kubectl rollout restart deployment qma-frontend
+                kubectl rollout restart deployment qma-backend
+                '''
+            }
+        }
+    }
+}

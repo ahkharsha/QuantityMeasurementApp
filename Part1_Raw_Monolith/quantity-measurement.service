@@ -1,0 +1,19 @@
+[Unit]
+Description=Quantity Measurement Spring Boot App
+After=network.target
+ 
+[Service]
+User=springboot
+Group=springboot
+ 
+WorkingDirectory=/opt/QuantityMeasurementApp-Springboot
+ 
+ExecStart=/usr/bin/java -jar /opt/QuantityMeasurementApp-Springboot/app-1.0.0.jar 
+ 
+SuccessExitStatus=143
+ 
+Restart=always
+RestartSec=5
+ 
+[Install]
+WantedBy=multi-user.target
